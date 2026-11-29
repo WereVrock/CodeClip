@@ -154,7 +154,11 @@ public class CodeClipFrame extends JFrame implements java.awt.event.FocusListene
             + "Same rules as @@Enable: exact names with extension, comma-separated, one line, nothing else on it.";
     private static final String MOVE_INSTRUCTIONS =
             "Use @@Move to move/rename a loaded file\n\n"
-            + "@@Move OldName.ext -> new/relative/path.ext";
+            + "@@Move OldName.ext -> new/relative/path.ext\n"
+            + "@@Move OldName.ext -> some/folder/      (a folder as destination keeps the file name)\n"
+            + "@@Move A.ext, B.ext -> some/folder/     (several files into one folder)\n\n"
+            + "Several @@Move lines can be sent in one message; CodeClip asks the user to confirm them together "
+            + "before anything is moved. Paths are relative to the project directory; a trailing / marks a folder.";
     private static final String DELETE_INSTRUCTIONS =
             "Use @@Delete to delete loaded files from disk\n\n"
             + "@@Delete FileName1.ext, FileName2.ext";
@@ -197,6 +201,9 @@ public class CodeClipFrame extends JFrame implements java.awt.event.FocusListene
      * the settings string alone does not clear the in-memory directory.
      */
     private boolean pendingDirectoryAutoSet = false;
+
+    /** Directories the user declined to expand to ("Keep Current"); not asked again this session. */
+    private final java.util.Set<String> declinedExpansionRoots = new java.util.HashSet<>();
 
     /** Only one Protocol Manager dialog is ever open at a time; kept here so
      *  a project switch can rebind it to the new protocols folder. */
@@ -608,6 +615,13 @@ settingsMenu.add(compileCheckItem);
         systemLogItem.setToolTipText("Shows System.out/System.err output, exceptions and logger messages");
         systemLogItem.addActionListener(e -> wv.codeclip.ui.SystemLog.show(this));
         systemMenu.add(systemLogItem);
+        JMenuItem headlessItem = new JMenuItem("Headless Access…");
+        headlessItem.setToolTipText("Let a local AI app read/write this project's files through a local-only connection while CodeClip is open.");
+        headlessItem.addActionListener(e -> wv.codeclip.headless.HeadlessAccessDialog.show(
+                this,
+                this::appendTempLog,
+                () -> actions.updateAllSilent(this::refreshText, missing -> { })));
+        systemMenu.add(headlessItem);
         JMenuItem resetItem = new JMenuItem("Reset");
         resetItem.addActionListener(e -> {
             int confirm = JOptionPane.showConfirmDialog(
@@ -1351,7 +1365,7 @@ private void showLoadBar() {
     }
 
 private void installDnD() {
-        fileDropHandler = new FileDropHandler(this::addFilesBatched, true);
+        fileDropHandler = new FileDropHandler(this::addFilesFromUser, true);
         fileDropHandler.setMode(currentMode);
         fileDropHandler.install(this);
     }
@@ -1506,6 +1520,90 @@ private void updateModeLabel() {
 
 private void addClass(File file) {
         addFilesBatched(List.of(file));
+    }
+
+/**
+ * Non-Java modes only (Java's root comes from package detection). Asks the user to
+ * widen the project directory when the added files live above it, and moves
+ * buildinfo.properties along so checkpoint/protocol/backup settings survive.
+ * Returns false when the user cancelled the add.
+ */
+private boolean maybeExpandProjectDirectory(List<File> files) {
+        if (currentMode == AppMode.JAVA || pendingDirectoryAutoSet || repo.getClassCodeMap().isEmpty()) {
+            return true;
+        }
+        File currentRoot = getCurrentModeDirectory();
+        if (currentRoot == null) {
+            return true;
+        }
+        ProjectRootExpander.Proposal proposal = ProjectRootExpander.propose(currentRoot, files);
+        if (proposal == null) {
+            return true;
+        }
+        String key = canonicalPathOf(proposal.newRoot());
+        if (declinedExpansionRoots.contains(key)) {
+            return true;
+        }
+
+        ProjectRootExpander.Choice choice = ProjectRootExpander.ask(this, proposal);
+        if (choice == ProjectRootExpander.Choice.CANCEL) {
+            return false;
+        }
+        if (choice == ProjectRootExpander.Choice.KEEP) {
+            declinedExpansionRoots.add(key);
+            return true;
+        }
+
+        try {
+            String note = ProjectRootExpander.migrateBuildInfo(proposal);
+            if (note != null) {
+                appendTempLog("Project directory: " + note);
+            }
+        } catch (java.io.IOException ex) {
+            JOptionPane.showMessageDialog(this,
+                    "Could not update buildinfo.properties:\n" + ex.getMessage(),
+                    "Expand Project Directory", JOptionPane.ERROR_MESSAGE);
+            return false;
+        }
+
+        // The old buildinfo.properties no longer exists on disk: forget any tracked copy.
+        File oldBuildInfo = proposal.currentBuildInfo();
+        if (oldBuildInfo != null) {
+            for (Map.Entry<String, File> e : new ArrayList<>(repo.getClassFileMap().entrySet())) {
+                File f = e.getValue();
+                if (f != null && f.getAbsoluteFile().equals(oldBuildInfo.getAbsoluteFile())) {
+                    String p = e.getKey();
+                    repo.getClassCodeMap().remove(p);
+                    repo.getClassFileMap().remove(p);
+                    repo.getDisabledClasses().remove(p);
+                    repo.getCheckpointCodeMap().remove(p);
+                    removeClassPanel(p);
+                }
+            }
+        }
+
+        recentProjects.remove(currentRoot.getAbsolutePath());
+        setCurrentModeDirectory(proposal.newRoot());
+        projectSourceRoot = null;
+        reloadProjectSettings();
+        appendTempLog("Project directory expanded: " + currentRoot.getAbsolutePath()
+                + " -> " + proposal.newRoot().getAbsolutePath());
+        return true;
+    }
+
+/**
+ * Entry point for user-initiated adds (drag and drop, File > Add Folder). When the
+ * files come from above the current project directory, offers to expand the
+ * directory first. Not used by Recent Projects restore or by headless mode.
+ */
+private void addFilesFromUser(List<File> files) {
+        if (files == null || files.isEmpty()) {
+            return;
+        }
+        if (!maybeExpandProjectDirectory(files)) {
+            return;
+        }
+        addFilesBatched(files);
     }
 
 private void addFilesBatched(List<File> files) {
@@ -2769,6 +2867,7 @@ private void applyBackupCheckpointsIfNeeded() {
         protocolDirectoryManager.resetToUnattached();
         backupAppliedPaths.clear();
         suppressedRecentRoots.clear();
+        declinedExpansionRoots.clear();
         backupWarnedForRoot = null;
 
         // Reset means "fresh directories for the next project". The pending
@@ -4941,7 +5040,7 @@ private void addFolderFromChooser() {
                     "Add Folder", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
             if (choice != JOptionPane.YES_OPTION) return;
         }
-        addFilesBatched(found);
+        addFilesFromUser(found);
     }
 
 private List<File> collectFolderFiles(File root, AppMode filter) {

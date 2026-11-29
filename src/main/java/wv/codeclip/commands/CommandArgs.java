@@ -21,6 +21,14 @@ public final class CommandArgs {
 
     private CommandArgs() {}
 
+    /** One parsed "@@Move source -> destination" instruction. */
+    public record MoveSpec(String source, String destination) {}
+
+    private static final java.util.regex.Pattern MOVE_ARROW = java.util.regex.Pattern.compile(
+            "\\s*(?:-+>|=+>|\u2192|\u2794|\u279c|\u21d2|\u2014>|\u2013>)\\s*");
+    private static final java.util.regex.Pattern MOVE_WORD = java.util.regex.Pattern.compile(
+            "\\s+(?:to|into)\\s+", java.util.regex.Pattern.CASE_INSENSITIVE);
+
     /**
      * True if the text is a command message. A command on the first meaningful
      * line always counts. A command after other prose only counts when the
@@ -116,7 +124,69 @@ public final class CommandArgs {
         return new ArrayList<>(out);
     }
 
-    /**
+private static String cleanMoveToken(String s) {
+        String t = s.strip().replaceAll("[`\"'\u201c\u201d\u2018\u2019]", "").strip();
+        while (t.length() > 1 && (t.endsWith(",") || t.endsWith(";"))) {
+            t = t.substring(0, t.length() - 1).stripTrailing();
+        }
+        if (t.length() > 2 && t.endsWith(".") && Character.isLetterOrDigit(t.charAt(t.length() - 2))) {
+            t = t.substring(0, t.length() - 1);
+        }
+        return t;
+    }
+
+private static MoveSpec splitMove(String body, boolean allowWord) {
+        java.util.regex.Matcher m = MOVE_ARROW.matcher(body);
+        boolean found = m.find();
+        if (!found && allowWord) {
+            m = MOVE_WORD.matcher(body);
+            found = m.find();
+        }
+        if (!found) return null;
+        String src = cleanMoveToken(body.substring(0, m.start()));
+        String dst = cleanMoveToken(body.substring(m.end()));
+        if (src.isEmpty() || dst.isEmpty()) return null;
+        return new MoveSpec(src, dst);
+    }
+
+/**
+     * Parses every "@@Move source -> destination" instruction in the text:
+     * several @@Move lines, or one bare @@Move followed by one pair per line.
+     * Arrows may be ->, -->, =>, a unicode arrow, or the word "to" on a command line.
+     */
+    public static List<MoveSpec> parseMoves(String text) {
+        List<MoveSpec> out = new ArrayList<>();
+        if (text == null) return out;
+        int prefixLen = "@@Move".length();
+        boolean inBlock = false;
+        for (String line : text.split("\\R", -1)) {
+            String c = cleanLine(line);
+            if (c.isEmpty()) continue;
+            boolean commandLine = isCommandLine(c, "Move");
+            String body;
+            if (commandLine) {
+                inBlock = true;
+                body = trimArg(c.substring(prefixLen));
+                if (body.isEmpty()) continue;
+            } else if (c.startsWith("@@")) {
+                inBlock = false;
+                continue;
+            } else if (inBlock) {
+                body = trimArg(c);
+            } else {
+                continue;
+            }
+            MoveSpec spec = splitMove(body, commandLine);
+            if (spec != null) {
+                out.add(spec);
+            } else if (!commandLine) {
+                inBlock = false;
+            }
+        }
+        return out;
+    }
+
+/**
      * Finds loaded files for one target. Matches the exact file name, or the name
      * without extension when the target has none, or (as a last resort) the name
      * ignoring '_', '-' and spaces. A relative path narrows down duplicate names.

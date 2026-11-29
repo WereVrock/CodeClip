@@ -1,0 +1,23 @@
+!id purpose
+headless exists to become an ai skill. Nothing ai should touch should be able to be changed headlessly. AI will be assumed to be using all features of headless.
+
+!id safety
+for safety, we will assume a malevolent agent is using codeclip to wreck havoc. The workflow will be manual checkpoint then Headless usage. whatever headless does will be limited to the project which can be reverted back easily with checkpoint
+
+ 
+
+!id what-can-be-done-headlessly
+1- headless can read and write to/from a file.
+2 - headless can read and respond to error messages and cofirmations
+3- nothing else
+
+!id safety-rules
+1-headless cant change the project directory or write to a file out of the project directory
+2- headless can not run a file
+3-headless can not create or change a properties. So that It cant be used to escape.
+4-headless can not touch codeclip's own produced files
+5-headless can not change projects, can not change language, can not write protocols, can not change settings or checkpoints. 
+
+!id temporary-limit
+since html is safest for testing. for now we will limit headless to html mode
+

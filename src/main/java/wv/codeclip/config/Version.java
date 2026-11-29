@@ -9,6 +9,6 @@ package wv.codeclip.config;
  * @author Buğra
  */
 public class Version {
-    public static final double VERSION=2.0;
+    public static final double VERSION=2.5;
             
 }
